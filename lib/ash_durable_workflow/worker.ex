@@ -1,0 +1,92 @@
+defmodule AshDurableWorkflow.Worker do
+  @moduledoc """
+  The Oban worker that executes durable workflows.
+
+  Given a resource + record id, it loads the `durable_workflow` configuration,
+  resolves the Reactor inputs from the record, finds or creates a
+  `AshDurableWorkflow.Storage.WorkflowState`, and runs the workflow via
+  `AshDurableWorkflow.Runner`.
+
+  Durability comes from the interplay with Oban: the Runner checkpoints after
+  every step, so if this worker process crashes, Oban's retry re-invokes
+  `perform/1`, which finds the existing `:halted` checkpoint and resumes from it
+  rather than restarting. On success the resource's `retention_policy` is applied.
+  """
+  use Oban.Worker, queue: :durable_workflow, max_attempts: 3
+
+  alias AshDurableWorkflow.{Info, Runner}
+  alias AshDurableWorkflow.Storage.WorkflowState
+
+  require Ash.Query
+
+  @impl Oban.Worker
+  def perform(%Oban.Job{args: args}) do
+    resource = String.to_existing_atom(args["resource"])
+    record_id = args["resource_id"]
+    extra_inputs = atomize_keys(args["inputs"] || %{})
+
+    reactor = Info.reactor(resource)
+    record = Ash.get!(resource, record_id)
+    inputs = Map.merge(resolve_inputs(record, Info.inputs(resource)), extra_inputs)
+
+    workflow_state = find_or_create_state(resource, record_id, reactor)
+
+    case Runner.run(workflow_state, reactor, inputs) do
+      {:ok, result, workflow_state} ->
+        apply_retention(workflow_state, Info.retention(resource))
+        {:ok, result}
+
+      {:error, reason, _workflow_state} ->
+        {:error, reason}
+    end
+  end
+
+  defp resolve_inputs(record, inputs) do
+    Map.new(inputs, fn %AshDurableWorkflow.Dsl.Input{name: name, source: source} ->
+      {name, resolve_source(record, source)}
+    end)
+  end
+
+  defp resolve_source(record, {:attr, field}), do: Map.fetch!(record, field)
+  defp resolve_source(_record, {:value, value}), do: value
+
+  # Resume an in-flight checkpoint if one exists, otherwise start fresh.
+  defp find_or_create_state(resource, record_id, reactor) do
+    resource_name = Atom.to_string(resource)
+
+    existing =
+      WorkflowState
+      |> Ash.Query.filter(
+        resource == ^resource_name and resource_id == ^record_id and
+          status in [:pending, :halted]
+      )
+      |> Ash.Query.sort(inserted_at: :desc)
+      |> Ash.Query.limit(1)
+      |> Ash.read!()
+      |> List.first()
+
+    existing || WorkflowState.create_state!(resource_name, record_id, reactor)
+  end
+
+  # Immediate retention (no `after:` delay).
+  defp apply_retention(workflow_state, {:keep, nil}), do: workflow_state
+
+  defp apply_retention(workflow_state, {:clear_state, nil}),
+    do: WorkflowState.clear_state!(workflow_state)
+
+  defp apply_retention(workflow_state, {:destroy, nil}),
+    do: WorkflowState.destroy_state!(workflow_state)
+
+  # Deferred retention: schedule the action for later via Oban's `schedule_in`.
+  defp apply_retention(workflow_state, {action, schedule_in}) do
+    %{"workflow_state_id" => workflow_state.id, "action" => Atom.to_string(action)}
+    |> AshDurableWorkflow.RetentionWorker.new(schedule_in: schedule_in)
+    |> Oban.insert!()
+
+    workflow_state
+  end
+
+  defp atomize_keys(map) do
+    Map.new(map, fn {key, value} -> {String.to_existing_atom(key), value} end)
+  end
+end
