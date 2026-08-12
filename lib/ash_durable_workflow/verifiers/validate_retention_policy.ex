@@ -56,7 +56,7 @@ defmodule AshDurableWorkflow.Verifiers.ValidateRetentionPolicy do
 
            For example: `after: {24, :hour}` or `after: 3600`.
            """}
-      end
+        end
 
       :error ->
         {:error,

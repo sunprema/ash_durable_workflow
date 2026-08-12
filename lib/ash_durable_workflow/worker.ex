@@ -11,6 +11,10 @@ defmodule AshDurableWorkflow.Worker do
   every step, so if this worker process crashes, Oban's retry re-invokes
   `perform/1`, which finds the existing `:halted` checkpoint and resumes from it
   rather than restarting. On success the resource's `retention_policy` is applied.
+
+  Step *errors* follow the same contract: the checkpoint stays resumable
+  (`:pending`/`:halted`) across retries, and the workflow is marked `:failed`
+  only when the final Oban attempt errors — `:failed` is terminal.
   """
   use Oban.Worker, queue: :durable_workflow, max_attempts: 3
 
@@ -20,7 +24,7 @@ defmodule AshDurableWorkflow.Worker do
   require Ash.Query
 
   @impl Oban.Worker
-  def perform(%Oban.Job{args: args}) do
+  def perform(%Oban.Job{args: args, attempt: attempt, max_attempts: max_attempts}) do
     resource = String.to_existing_atom(args["resource"])
     record_id = args["resource_id"]
     extra_inputs = atomize_keys(args["inputs"] || %{})
@@ -36,7 +40,12 @@ defmodule AshDurableWorkflow.Worker do
         apply_retention(workflow_state, Info.retention(resource))
         {:ok, result}
 
-      {:error, reason, _workflow_state} ->
+      {:error, reason, workflow_state} ->
+        # The checkpoint is still resumable; only the last attempt is terminal.
+        if attempt >= max_attempts do
+          WorkflowState.checkpoint!(workflow_state, %{status: :failed})
+        end
+
         {:error, reason}
     end
   end

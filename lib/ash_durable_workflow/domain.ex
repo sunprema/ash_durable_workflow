@@ -8,6 +8,6 @@ defmodule AshDurableWorkflow.Domain do
   use Ash.Domain, otp_app: :ash_durable_workflow
 
   resources do
-    resource AshDurableWorkflow.Storage.WorkflowState
+    resource(AshDurableWorkflow.Storage.WorkflowState)
   end
 end

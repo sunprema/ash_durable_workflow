@@ -112,6 +112,10 @@ config :ash_durable_workflow, :repo, MyApp.Repo
 
 Status values: `:pending`, `:running`, `:halted`, `:completed`, `:failed`.
 
+`:failed` is **terminal**: it is set only when the *final* Oban attempt errors. A step
+error on a non-final attempt leaves the checkpoint at `:pending`/`:halted` so the retry
+resumes from it instead of restarting from step 1.
+
 ## Setup
 
 Install with `mix igniter.install ash_durable_workflow` (adds `ash_postgres` + `oban`,

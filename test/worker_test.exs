@@ -3,15 +3,15 @@ defmodule AshDurableWorkflow.WorkerTest do
   use Oban.Testing, repo: AshDurableWorkflow.Repo
 
   alias AshDurableWorkflow.Storage.WorkflowState
-  alias AshDurableWorkflow.TestReactors.Linear
-  alias AshDurableWorkflow.TestSupport.Order
+  alias AshDurableWorkflow.TestReactors.{Counters, Linear}
+  alias AshDurableWorkflow.TestSupport.{FlakyOrder, Order}
 
   require Ash.Query
 
   defp create_order(start \\ 10), do: Order.create!(start)
 
-  defp states_for(order) do
-    resource_name = Atom.to_string(Order)
+  defp states_for(order, resource \\ Order) do
+    resource_name = Atom.to_string(resource)
 
     WorkflowState
     |> Ash.Query.filter(resource == ^resource_name and resource_id == ^order.id)
@@ -84,6 +84,62 @@ defmodule AshDurableWorkflow.WorkerTest do
       assert [state] = states_for(order)
       assert state.id == seeded.id
       assert state.status == :completed
+    end
+  end
+
+  describe "step errors across Oban retries" do
+    defp flaky_args(order, key, fail_times) do
+      %{
+        "resource" => Atom.to_string(FlakyOrder),
+        "resource_id" => order.id,
+        "inputs" => %{"key" => key, "fail_times" => fail_times}
+      }
+    end
+
+    test "a transient step error resumes from the checkpoint on retry, not from step 1" do
+      order = FlakyOrder.create!(10)
+      key = "worker-#{order.id}"
+      args = flaky_args(order, key, 1)
+
+      # Attempt 1 of 3: step :b errors. The checkpoint must stay resumable.
+      assert {:error, _reason} =
+               perform_job(AshDurableWorkflow.Worker, args, attempt: 1, max_attempts: 3)
+
+      assert [state] = states_for(order, FlakyOrder)
+      assert state.status == :halted
+      refute is_nil(state.state)
+
+      # Attempt 2 resumes: :a is NOT re-executed, :b succeeds on its 2nd run.
+      assert {:ok, 13} =
+               perform_job(AshDurableWorkflow.Worker, args, attempt: 2, max_attempts: 3)
+
+      assert [state] = states_for(order, FlakyOrder)
+      assert state.status == :completed
+      assert Counters.executions(key, :a) == 1
+      assert Counters.executions(key, :b) == 2
+      assert Counters.executions(key, :c) == 1
+    end
+
+    test "marks the workflow :failed only when Oban attempts are exhausted" do
+      order = FlakyOrder.create!(10)
+      key = "worker-final-#{order.id}"
+      args = flaky_args(order, key, 999)
+
+      # Non-final attempt: still resumable.
+      assert {:error, _reason} =
+               perform_job(AshDurableWorkflow.Worker, args, attempt: 2, max_attempts: 3)
+
+      assert [state] = states_for(order, FlakyOrder)
+      assert state.status == :halted
+
+      # Final attempt: terminal.
+      assert {:error, _reason} =
+               perform_job(AshDurableWorkflow.Worker, args, attempt: 3, max_attempts: 3)
+
+      assert [state] = states_for(order, FlakyOrder)
+      assert state.status == :failed
+      # The last checkpoint is kept for post-mortem inspection.
+      refute is_nil(state.state)
     end
   end
 end

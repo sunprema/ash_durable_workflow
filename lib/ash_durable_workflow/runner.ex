@@ -9,6 +9,11 @@ defmodule AshDurableWorkflow.Runner do
   crashes, the last persisted checkpoint lets a later run resume from exactly
   where it left off — each step having executed at most once.
 
+  A step *error* also leaves the checkpoint resumable: the runner returns
+  `{:error, reason, workflow_state}` without touching the status, so the Oban
+  retry resumes from the last checkpoint. Marking a workflow `:failed` is the
+  `AshDurableWorkflow.Worker`'s responsibility, on the final Oban attempt only.
+
   Synchronous execution (`async?: false`) is required: there must be no in-flight
   async tasks at a checkpoint boundary, since tasks cannot be serialized.
   """
@@ -44,7 +49,11 @@ defmodule AshDurableWorkflow.Runner do
         loop(workflow_state, halted, inputs, context)
 
       {:error, reason} ->
-        {:error, reason, mark(workflow_state, :failed)}
+        # Leave the row at its last persisted status (:pending before the first
+        # checkpoint, :halted after) so a retried job resumes it instead of
+        # restarting from step 1. Whether the workflow is terminally failed is
+        # the Worker's call — only it knows the Oban attempt count.
+        {:error, reason, workflow_state}
     end
   end
 

@@ -19,65 +19,65 @@ defmodule AshDurableWorkflow.Storage.WorkflowState do
   @repo Application.compile_env(:ash_durable_workflow, :repo, AshDurableWorkflow.Repo)
 
   postgres do
-    table "ash_durable_workflow_states"
-    repo @repo
+    table("ash_durable_workflow_states")
+    repo(@repo)
 
     custom_indexes do
-      index [:resource, :resource_id]
+      index([:resource, :resource_id])
     end
   end
 
   attributes do
-    uuid_primary_key :id
+    uuid_primary_key(:id)
 
-    attribute :resource, :string, allow_nil?: false
-    attribute :resource_id, :uuid, allow_nil?: false
-    attribute :reactor_module, :atom, allow_nil?: false
+    attribute(:resource, :string, allow_nil?: false)
+    attribute(:resource_id, :uuid, allow_nil?: false)
+    attribute(:reactor_module, :atom, allow_nil?: false)
 
     # Serialized Reactor struct (the checkpoint). Nilified by the :clear_state
     # retention policy once a workflow completes.
-    attribute :state, :binary
+    attribute(:state, :binary)
 
     attribute :status, :atom do
-      allow_nil? false
-      default :pending
-      constraints one_of: @statuses
+      allow_nil?(false)
+      default(:pending)
+      constraints(one_of: @statuses)
     end
 
-    create_timestamp :inserted_at
-    update_timestamp :updated_at
+    create_timestamp(:inserted_at)
+    update_timestamp(:updated_at)
   end
 
   actions do
-    defaults [:read, :destroy]
+    defaults([:read, :destroy])
 
     create :create_state do
-      accept [:resource, :resource_id, :reactor_module, :state, :status]
+      accept([:resource, :resource_id, :reactor_module, :state, :status])
     end
 
     update :checkpoint do
-      accept [:state, :status]
+      accept([:state, :status])
     end
 
     update :clear_state do
-      change set_attribute(:state, nil)
+      change(set_attribute(:state, nil))
     end
 
     # Time-based retention: read completed checkpoints older than a cutoff so a
     # cleanup job can destroy them.
     read :completed_before do
-      argument :cutoff, :utc_datetime_usec, allow_nil?: false
-      filter expr(status == :completed and updated_at < ^arg(:cutoff))
+      argument(:cutoff, :utc_datetime_usec, allow_nil?: false)
+      filter(expr(status == :completed and updated_at < ^arg(:cutoff)))
     end
   end
 
   code_interface do
-    define :create_state, args: [:resource, :resource_id, :reactor_module]
-    define :checkpoint
-    define :clear_state
-    define :read_states, action: :read
-    define :completed_before, args: [:cutoff]
-    define :destroy_state, action: :destroy
+    define(:create_state, args: [:resource, :resource_id, :reactor_module])
+    define(:checkpoint)
+    define(:clear_state)
+    define(:read_states, action: :read)
+    define(:completed_before, args: [:cutoff])
+    define(:destroy_state, action: :destroy)
   end
 
   def statuses, do: @statuses

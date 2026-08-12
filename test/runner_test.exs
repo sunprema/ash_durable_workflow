@@ -64,4 +64,29 @@ defmodule AshDurableWorkflow.RunnerTest do
     # Step :a is NOT re-run on resume; b and c run once. a stays at 1.
     assert counts(counter) == %{a: 1, b: 1, c: 1}
   end
+
+  test "a step error leaves the checkpoint resumable, not :failed" do
+    alias AshDurableWorkflow.TestReactors.{Counters, Flaky}
+
+    key = "runner-#{Ash.UUID.generate()}"
+    state = WorkflowState.create_state!("MyApp.Order", Ash.UUID.generate(), Flaky)
+    inputs = %{start: 10, key: key, fail_times: 1}
+
+    {:error, _reason, after_error} = Runner.run(state, Flaky, inputs)
+
+    # Step :a checkpointed, step :b errored — the row must stay resumable.
+    assert after_error.status == :halted
+    refute is_nil(after_error.state)
+    assert Counters.executions(key, :a) == 1
+    assert Counters.executions(key, :b) == 1
+
+    # Resume from the persisted checkpoint: :a is not re-run, :b succeeds.
+    reloaded = Ash.get!(WorkflowState, after_error.id)
+    {:ok, result, final} = Runner.run(reloaded, Flaky, inputs)
+
+    assert result == 13
+    assert final.status == :completed
+    assert Counters.executions(key, :a) == 1
+    assert Counters.executions(key, :b) == 2
+  end
 end

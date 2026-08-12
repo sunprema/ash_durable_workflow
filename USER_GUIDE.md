@@ -368,7 +368,7 @@ A `WorkflowState` row moves through these statuses (`AshDurableWorkflow.Storage.
 | `:running`   | Reserved for in-flight execution. |
 | `:halted`    | Checkpointed mid-flight; resumable. |
 | `:completed` | Reactor returned `{:ok, result}`. |
-| `:failed`    | Reactor returned `{:error, reason}`. |
+| `:failed`    | Terminal: the **final** Oban attempt errored. Non-final step errors leave the row `:halted`/`:pending` so retries resume it. |
 
 A failed or halted workflow **keeps** its checkpoint so it can resume. Retention (§8) only
 runs on success.
@@ -455,8 +455,12 @@ config :my_app, Oban,
   them with your usual Oban tooling (Oban Web, `Oban.Job` queries, etc.).
 - **Retries & backoff** are Oban's: tune with `max_attempts` in the DSL, and Oban's backoff
   configuration globally.
-- **Failures** leave the `WorkflowState` at `:failed` with its last `:halted` checkpoint intact,
-  so a manual or automatic Oban retry of the job resumes from where it stopped.
+- **Failures**: a step error on a non-final attempt leaves the `WorkflowState` resumable
+  (`:halted`/`:pending`) so the automatic Oban retry resumes from the last checkpoint.
+  Only when the final attempt errors is the row marked `:failed` (terminal), with its last
+  checkpoint kept intact for post-mortem inspection or a manual re-drive via
+  `run_workflow/2` after fixing the cause (note: a `:failed` row is not auto-resumed; a
+  new run starts fresh).
 
 ---
 
