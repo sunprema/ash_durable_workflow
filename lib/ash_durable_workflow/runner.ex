@@ -14,8 +14,6 @@ defmodule AshDurableWorkflow.Runner do
   """
   alias AshDurableWorkflow.Storage.WorkflowState
 
-  require Logger
-
   @type result :: {:ok, term(), WorkflowState.t()} | {:error, term(), WorkflowState.t()}
 
   @doc """

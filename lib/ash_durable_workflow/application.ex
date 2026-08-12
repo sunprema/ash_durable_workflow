@@ -7,10 +7,14 @@ defmodule AshDurableWorkflow.Application do
 
   @impl true
   def start(_type, _args) do
-    children = [
-      AshDurableWorkflow.Repo,
-      {Oban, Application.fetch_env!(:ash_durable_workflow, Oban)}
-    ]
+    # Repo + Oban form the self-contained dev/test stack. The Oban config is
+    # only set in this library's own config files, which are not evaluated when
+    # it runs as a dependency — host apps bring their own repo and Oban.
+    children =
+      case Application.get_env(:ash_durable_workflow, Oban) do
+        nil -> []
+        oban_config -> [AshDurableWorkflow.Repo, {Oban, oban_config}]
+      end
 
     # See https://hexdocs.pm/elixir/Supervisor.html
     # for other strategies and supported options
