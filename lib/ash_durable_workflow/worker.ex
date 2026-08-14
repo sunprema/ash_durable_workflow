@@ -35,7 +35,22 @@ defmodule AshDurableWorkflow.Worker do
 
     workflow_state = find_or_create_state(resource, record_id, reactor)
 
-    case Runner.run(workflow_state, reactor, inputs) do
+    # The run's identity, made visible to the reactor it executes. Middlewares
+    # (an execution ledger, tracing) need to know *which run* an event belongs
+    # to and which attempt this is; without it, observability has to be
+    # reconstructed from checkpoints — which are a recovery mechanism, not a
+    # record, and may be cleared by retention.
+    context = %{
+      durable_workflow: %{
+        state_id: workflow_state.id,
+        resource: Atom.to_string(resource),
+        resource_id: record_id,
+        attempt: attempt,
+        max_attempts: max_attempts
+      }
+    }
+
+    case Runner.run(workflow_state, reactor, inputs, context) do
       {:ok, result, workflow_state} ->
         apply_retention(workflow_state, Info.retention(resource))
         {:ok, result}
