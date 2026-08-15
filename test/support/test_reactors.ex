@@ -106,6 +106,25 @@ defmodule AshDurableWorkflow.TestReactors do
     return(:c)
   end
 
+  defmodule Alternate do
+    @moduledoc """
+    start -> a(+1). With start=10, result=11.
+
+    Deliberately a different answer from `Linear` on the same input, so a test
+    can tell *which* reactor ran rather than merely that one did.
+    """
+    use Reactor
+
+    input(:start)
+
+    step :a, Tick do
+      argument(:label, value(:a))
+      argument(:n, input(:start))
+    end
+
+    return(:a)
+  end
+
   defmodule Linear do
     @moduledoc "start -> a(+1) -> b(+1) -> c(*2). With start=10, result=24."
     use Reactor

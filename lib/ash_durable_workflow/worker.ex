@@ -29,7 +29,43 @@ defmodule AshDurableWorkflow.Worker do
     record_id = args["resource_id"]
     extra_inputs = atomize_keys(args["inputs"] || %{})
 
-    reactor = Info.reactor(resource)
+    with {:ok, reactor} <- resolve_reactor(resource, args["reactor"]) do
+      perform(resource, record_id, reactor, extra_inputs, attempt, max_attempts)
+    end
+  end
+
+  # The job's reactor wins over the resource's, which is what lets one resource
+  # route each of its records to a different workflow. It travels in the job
+  # args rather than being re-derived on each attempt, so an Oban retry resumes
+  # the workflow that started rather than whatever routing would decide now —
+  # routes are content and can change between the first attempt and the fourth.
+  #
+  # `to_existing_atom` on the way back, because job args are data and data must
+  # not be able to intern atoms. A module this node has never loaded is a
+  # deployment problem, not a name to invent.
+  defp resolve_reactor(resource, nil) do
+    case Info.reactor(resource) do
+      :runtime ->
+        {:error,
+         "#{inspect(resource)} declares `reactor :runtime`, so a run has to name one: " <>
+           "`run_workflow(record, inputs, reactor: MyApp.SomeReactor)`."}
+
+      reactor ->
+        {:ok, reactor}
+    end
+  end
+
+  defp resolve_reactor(_resource, name) when is_binary(name) do
+    {:ok, String.to_existing_atom(name)}
+  rescue
+    ArgumentError ->
+      {:error,
+       "the job names the reactor #{inspect(name)}, which this node has never loaded. " <>
+         "It was renamed or removed after the job was enqueued, or this node is running " <>
+         "a different deployment."}
+  end
+
+  defp perform(resource, record_id, reactor, extra_inputs, attempt, max_attempts) do
     record = Ash.get!(resource, record_id)
     inputs = Map.merge(resolve_inputs(record, Info.inputs(resource)), extra_inputs)
 

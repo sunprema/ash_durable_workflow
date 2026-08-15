@@ -58,9 +58,22 @@ defmodule AshDurableWorkflow do
     describe: "Configure a durable Reactor workflow for this resource.",
     schema: [
       reactor: [
-        type: :module,
+        type: {:or, [:module, {:one_of, [:runtime]}]},
         required: true,
-        doc: "The `Reactor` module to run durably."
+        doc: """
+        The `Reactor` module to run durably.
+
+        `:runtime` instead of a module says the reactor is chosen per run and
+        supplied to `run_workflow/3` — the shape a router or dispatcher needs,
+        where the record decides which workflow it is. A resource declaring
+        `:runtime` must be given a `reactor:`; a run without one is an error
+        rather than a fallback, because there is nothing sensible to fall back
+        to.
+
+        Still required, and deliberately: making the option optional would
+        turn a typo'd resource into a runtime failure, where today it does not
+        compile. Saying `:runtime` is a decision someone made on purpose.
+        """
       ],
       queue: [
         type: :atom,
@@ -106,15 +119,32 @@ defmodule AshDurableWorkflow do
 
   `extra_inputs` are merged over the DSL-derived inputs and take precedence.
   Returns the result of `Oban.insert/1`.
+
+  ## Options
+
+  - `:reactor` — the Reactor module to run, overriding the resource's
+    declaration. Required when the resource declares `reactor :runtime`.
+
+  A runtime reactor is what a **router** needs: one resource whose records each
+  decide which workflow they are, chosen after the record exists rather than
+  when the module compiled. The module name travels in the Oban job's args, so
+  a retry resumes the same workflow — Oban replays the same job, and the reactor
+  is part of it.
+
+      AshDurableWorkflow.run_workflow(document, %{}, reactor: routed_flow)
+
+  The name is resolved with `String.to_existing_atom/1` on the way back, so a
+  job cannot mint module atoms from its arguments.
   """
-  @spec run_workflow(Ash.Resource.record(), map()) ::
+  @spec run_workflow(Ash.Resource.record(), map(), keyword()) ::
           {:ok, Oban.Job.t()} | {:error, Ecto.Changeset.t() | term()}
-  def run_workflow(record, extra_inputs \\ %{}) do
+  def run_workflow(record, extra_inputs \\ %{}, opts \\ []) do
     resource = record.__struct__
 
     %{
       "resource" => Atom.to_string(resource),
       "resource_id" => record.id,
+      "reactor" => opts[:reactor] && Atom.to_string(opts[:reactor]),
       "inputs" => stringify_keys(extra_inputs)
     }
     |> AshDurableWorkflow.Worker.new(

@@ -22,7 +22,7 @@ defmodule MyApp.Order do
     extensions: [AshDurableWorkflow]
 
   durable_workflow do
-    reactor MyApp.OrderReactor      # required: the Reactor module to run durably
+    reactor MyApp.OrderReactor      # required: the Reactor module, or :runtime
     queue :durable_workflow         # Oban queue (default: :durable_workflow)
     max_attempts 3                  # Oban attempts (default: 3)
 
@@ -50,6 +50,10 @@ AshDurableWorkflow.run_workflow(order)
 
 # Extra inputs are merged OVER the DSL inputs and take precedence:
 AshDurableWorkflow.run_workflow(order, %{coupon: "SAVE10"})
+
+# The reactor may instead be chosen per run — the router shape, where one
+# resource's records each decide which workflow they are:
+AshDurableWorkflow.run_workflow(document, %{}, reactor: MyApp.RoutedFlow)
 ```
 
 Do not call `Reactor.run/4` directly for a durable workflow — go through `run_workflow/2` so
@@ -57,6 +61,13 @@ execution is checkpointed and resumable.
 
 ## Rules and gotchas
 
+- **A runtime reactor travels in the job's args, not re-derived per attempt.** `reactor
+  :runtime` says the reactor is chosen per run and supplied to `run_workflow/3`; a run
+  without one is an error, not a fallback. The chosen module goes into the Oban job, so a
+  retry resumes the workflow that started rather than whatever a router would pick now —
+  routing rules can change between the first attempt and the last. The name is resolved with
+  `String.to_existing_atom/1`, so job args cannot mint module atoms, and a module this node
+  has never loaded is refused with a message saying so.
 - **Steps must be idempotent-safe but run once.** Across a resumed lifecycle each step executes
   at most once; completed steps are never re-run on resume. Still, design steps so a crash
   *during* a step (before its checkpoint) and a retry is safe.
